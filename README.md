@@ -1,7 +1,7 @@
 # AnyRun
 
 Windows 上的 Spotlight：`Alt+Space` 唤起，搜索软件（exe / 开始菜单快捷方式）和全部文件。
-索引、查询和使用频率都复用正在运行的 Everything（1.4.1+ / 1.5），本程序不建索引、不存数据库。
+索引和查询复用正在运行的 Everything（1.4.1+ / 1.5），本程序不建索引。
 
 ## 下载
 
@@ -23,9 +23,10 @@ Windows 上的 Spotlight：`Alt+Space` 唤起，搜索软件（exe / 开始菜�
 | Esc / 点击别处 | 关闭 |
 
 可直接使用 Everything 语法，例如 `*.pdf`、`ext:psd`、`D:\Dev\ readme`。
-托盘图标右键：显示、开机自启开关、退出。
+托盘图标右键：显示、开机自启开关、清理记录、退出。
 
-“最近使用”取自 Everything 的运行历史，即通过 AnyRun 或 Everything 打开过的项目。
+搜索时，用过的项目排在最前，越近使用越靠前。使用记录由 AnyRun 自己保存，只含选择过的项目和次数（最近 200 项），
+位于 `%LOCALAPPDATA%\AnyRun\history.txt`，与 Everything 的运行历史互不影响。
 
 ## 结构
 

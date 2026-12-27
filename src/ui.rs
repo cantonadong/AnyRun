@@ -1,6 +1,6 @@
 //! 搜索界面：按需启动，隐藏闲置一段时间后整个进程退出。
 
-use crate::{everything, everything::Item, host::trim, rank, shadow::Shadow, sys, sys::wide};
+use crate::{everything, everything::Item, history, host::trim, rank, shadow::Shadow, sys, sys::wide};
 use std::{
     cell::{Cell, RefCell},
     mem::{size_of, zeroed},
@@ -70,6 +70,8 @@ struct App {
     query: RefCell<String>,
     /// 当前显示的是“最近使用”而不是搜索结果。
     recent: Cell<bool>,
+    /// 使用记录，每次唤起时重新读取。
+    history: RefCell<Vec<Item>>,
     pending: RefCell<Vec<Item>>,
     items: RefCell<Vec<Item>>,
     status: Cell<&'static str>,
@@ -105,6 +107,7 @@ static APP: App = App {
     deferred: Cell::new(None),
     query: RefCell::new(String::new()),
     recent: Cell::new(false),
+    history: RefCell::new(Vec::new()),
     pending: RefCell::new(Vec::new()),
     items: RefCell::new(Vec::new()),
     status: Cell::new(""),
@@ -154,6 +157,7 @@ impl App {
             self.apply_style(dx as i32);
 
             self.reset();
+            self.history.replace(history::load());
             SetWindowTextW(self.edit.get(), wide("").as_ptr());
             let work = mi.rcWork;
             let w = self.px(WIDTH);
@@ -189,6 +193,7 @@ impl App {
             // 待机时不持有任何结果和图标，并把工作集还给系统
             self.pending.replace(Vec::new());
             self.items.replace(Vec::new());
+            self.history.replace(Vec::new());
             self.clear_icons();
             SetTimer(self.hwnd.get(), TIMER_EXIT, IDLE_EXIT_MS, None);
             trim();
@@ -331,7 +336,8 @@ impl App {
 
     unsafe fn show_recent(&self) {
         self.begin(true);
-        unsafe { self.send_stage() };
+        let items = self.history.borrow().iter().filter(|i| history::exists(i)).cloned().collect();
+        unsafe { self.show_results(items, NO_RECENT) };
     }
 
     fn begin(&self, recent: bool) {
@@ -348,16 +354,16 @@ impl App {
 
     unsafe fn send_stage(&self) {
         unsafe {
-            let recent = self.recent.get();
-            let plan = if recent { vec![rank::recent()] } else { rank::plan(&self.query.borrow()) };
+            let plan = rank::plan(&self.query.borrow());
             let Some(q) = plan.get(self.stage.get()) else {
-                let found = self.pending.take();
-                if recent {
-                    self.show_results(found, NO_RECENT);
-                } else {
-                    let items = rank::finish(found, &self.query.borrow());
-                    self.show_results(items, NO_RESULT);
-                }
+                let mut found = self.pending.take();
+                let items = {
+                    let (query, used) = (self.query.borrow(), self.history.borrow());
+                    // 用过的项目可能被查询上限挤掉，从记录里补上
+                    found.extend(used.iter().filter(|i| rank::matches(i, &query) && history::exists(i)).cloned());
+                    rank::finish(found, &query, &used)
+                };
+                self.show_results(items, NO_RESULT);
                 return;
             };
             if cfg!(feature = "trace") {
@@ -419,7 +425,7 @@ impl App {
     }
 
     fn covers_all(&self) -> bool {
-        !self.recent.get() && rank::plan(&self.query.borrow()).first().is_some_and(|q| q.max == rank::ALL_CAP)
+        rank::plan(&self.query.borrow()).first().is_some_and(|q| q.max == rank::ALL_CAP)
     }
 
     // ---------- 选择与执行 ----------

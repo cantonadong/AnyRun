@@ -7,26 +7,21 @@ use windows_sys::Win32::{
 };
 
 const COPYDATA_QUERY2W: usize = 18;
-const COPYDATA_INC_RUN_COUNTW: usize = 24;
 
 const REQUEST_NAME: u32 = 0x1;
 const REQUEST_PATH: u32 = 0x2;
-const REQUEST_RUN_COUNT: u32 = 0x400;
-const REQUEST: u32 = REQUEST_NAME | REQUEST_PATH | REQUEST_RUN_COUNT;
+const REQUEST: u32 = REQUEST_NAME | REQUEST_PATH;
 
 const ITEM_FOLDER: u32 = 0x1;
 const ITEM_DRIVE: u32 = 0x2;
 
 pub const SORT_DATE_MODIFIED_DESC: u32 = 14;
-pub const SORT_RUN_COUNT_DESC: u32 = 20;
-pub const SORT_DATE_RUN_DESC: u32 = 26;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub name: String,
     pub dir: String,
     pub is_dir: bool,
-    pub runs: u32,
 }
 
 impl Item {
@@ -96,12 +91,6 @@ pub fn query(reply: HWND, id: u32, search: &str, sort: u32, max: u32) -> bool {
     send(reply, COPYDATA_QUERY2W, &buf)
 }
 
-/// 运行次数存放在 Everything 自己的历史里，用于排序，本程序不落任何数据库。
-pub fn inc_run_count(path: &str) -> bool {
-    let bytes: Vec<u8> = wide(path).iter().flat_map(|c| c.to_le_bytes()).collect();
-    send(std::ptr::null_mut(), COPYDATA_INC_RUN_COUNTW, &bytes)
-}
-
 fn u32_at(d: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(d.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
@@ -128,8 +117,7 @@ pub fn parse(d: &[u8]) -> Vec<Item> {
             let mut at = u32_at(d, HEADER + i * 8 + 4)? as usize;
             let name = str_at(d, &mut at)?;
             let dir = str_at(d, &mut at)?;
-            let runs = u32_at(d, at)?;
-            Some(Item { name, dir, is_dir: flags & (ITEM_FOLDER | ITEM_DRIVE) != 0, runs })
+            Some(Item { name, dir, is_dir: flags & (ITEM_FOLDER | ITEM_DRIVE) != 0 })
         })
         .collect()
 }
@@ -147,7 +135,6 @@ mod tests {
             d.extend_from_slice(&(s.encode_utf16().count() as u32).to_le_bytes());
             wide(s).iter().for_each(|c| d.extend_from_slice(&c.to_le_bytes()));
         }
-        d.extend_from_slice(&7u32.to_le_bytes());
         d
     }
 
@@ -156,20 +143,21 @@ mod tests {
         let items = parse(&sample());
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].path(), "D:\\Apps\\微信.exe");
-        assert_eq!((items[0].runs, items[0].is_dir), (7, false));
+        assert!(!items[0].is_dir);
         assert_eq!(items[0].ext(), "exe");
     }
 
     #[test]
     fn drive_root_path() {
-        let c = Item { name: "C:".into(), dir: String::new(), is_dir: true, runs: 0 };
+        let c = Item { name: "C:".into(), dir: String::new(), is_dir: true };
         assert_eq!(c.path(), "C:\\");
     }
 
     #[test]
     fn truncated_reply_never_panics() {
         let d = sample();
-        for n in 0..d.len() {
+        // 末尾的 NUL 不参与解析，缺了也不影响
+        for n in 0..d.len() - 2 {
             assert!(parse(&d[..n]).is_empty());
         }
     }

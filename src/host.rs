@@ -3,7 +3,7 @@
 //! 输入法、外壳扩展等都会随界面加载并长期占用内存，所以界面放在独立进程里
 //! 按需拉起、闲置退出；界面即使崩溃或卡死，热键依然有效。
 
-use crate::{sys, sys::wide, ui};
+use crate::{history, sys, sys::wide, ui};
 use std::{
     cell::{Cell, RefCell},
     mem::{size_of, zeroed},
@@ -114,6 +114,8 @@ impl Host {
             let check = if sys::autostart() { MF_CHECKED } else { MF_UNCHECKED };
             AppendMenuW(menu, MF_STRING, 1, wide("显示\tAlt+Space").as_ptr());
             AppendMenuW(menu, MF_STRING | check, 2, wide("开机自启").as_ptr());
+            let gray = if history::is_empty() { MF_GRAYED } else { MF_ENABLED };
+            AppendMenuW(menu, MF_STRING | gray, 4, wide("清理记录").as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
             AppendMenuW(menu, MF_STRING, 3, wide("退出").as_ptr());
             let mut p = zeroed();
@@ -124,6 +126,7 @@ impl Host {
             match cmd {
                 1 => self.activate(ui::WM_SHOW),
                 2 => sys::set_autostart(!sys::autostart()),
+                4 => history::clear(),
                 3 => {
                     DestroyWindow(hwnd);
                 }

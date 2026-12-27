@@ -1,7 +1,10 @@
 //! 查询拆分与本地排序。
 
-use crate::everything::{Item, SORT_DATE_MODIFIED_DESC, SORT_DATE_RUN_DESC, SORT_RUN_COUNT_DESC};
-use std::collections::HashSet;
+use crate::everything::{Item, SORT_DATE_MODIFIED_DESC};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 pub const MAX_RESULTS: usize = 50;
 /// “包含”查询的上限；返回条数少于它时，结果就是全部匹配。
@@ -13,11 +16,6 @@ pub struct Query {
     pub text: String,
     pub sort: u32,
     pub max: u32,
-}
-
-/// 最近使用：来自 Everything 的运行历史，最近的在前，不限条数。
-pub fn recent() -> Query {
-    Query { text: "runcount:>0".into(), sort: SORT_DATE_RUN_DESC, max: u32::MAX }
 }
 
 /// 用户使用了 Everything 自己的语法（通配符、路径、ext: 等）。
@@ -42,11 +40,7 @@ pub fn plan(q: &str) -> Vec<Query> {
         plan.push(files(format!("{q}{NOISE}"), ALL_CAP));
     }
     plan.extend([
-        Query {
-            text: format!(r#"<ext:exe|<ext:lnk "\Start Menu\">> {app_term}{NOISE}"#),
-            sort: SORT_RUN_COUNT_DESC,
-            max: 300,
-        },
+        files(format!(r#"<ext:exe|<ext:lnk "\Start Menu\">> {app_term}{NOISE}"#), 300),
         files(format!(r#"startwith:"{q}"{NOISE}"#), 80),
     ]);
     plan
@@ -76,7 +70,6 @@ fn score(item: &Item, q: &str, terms: &[&str]) -> i32 {
         100
     };
     s -= stem.chars().count().min(60) as i32;
-    s += item.runs.min(20) as i32 * 25;
 
     let dir = format!("{}\\", item.dir.to_lowercase());
     match ext.as_str() {
@@ -108,17 +101,36 @@ fn score(item: &Item, q: &str, terms: &[&str]) -> i32 {
     s
 }
 
-pub fn finish(items: Vec<Item>, query: &str) -> Vec<Item> {
+/// 使用记录里的项目是否匹配输入，规则与 `plan` 一致。
+/// Everything 语法无法在本地判断，返回 false，只对它查到的结果排序。
+pub fn matches(item: &Item, query: &str) -> bool {
+    if is_raw(query) {
+        return false;
+    }
+    let (name, q) = (item.name.to_lowercase(), query.to_lowercase());
+    if q.is_ascii() && q.len() == 1 {
+        return name.starts_with(&q);
+    }
+    q.split_whitespace().all(|t| name.contains(t))
+}
+
+/// 去重并排序：用过的在前（`history` 的顺序，最近的最先），其余按得分。
+pub fn finish(items: Vec<Item>, query: &str, history: &[Item]) -> Vec<Item> {
+    let used: HashMap<String, usize> =
+        history.iter().enumerate().map(|(n, i)| (i.path().to_lowercase(), n)).collect();
     let q = query.to_lowercase();
     let terms: Vec<&str> = q.split_whitespace().collect();
     let mut seen = HashSet::new();
-    let mut scored: Vec<(i32, Item)> = items
+    let mut scored: Vec<_> = items
         .into_iter()
-        .filter(|i| seen.insert(i.path().to_lowercase()))
-        .map(|i| (score(&i, &q, &terms), i))
+        .filter_map(|i| {
+            let key = i.path().to_lowercase();
+            let last_used = used.get(&key).copied().unwrap_or(usize::MAX);
+            seen.insert(key).then(|| ((last_used, Reverse(score(&i, &q, &terms))), i))
+        })
         .collect();
     // 稳定排序：同分保持 Everything 给出的顺序（最近修改优先）
-    scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    scored.sort_by_key(|(k, _)| *k);
     scored.into_iter().take(MAX_RESULTS).map(|(_, i)| i).collect()
 }
 
@@ -126,13 +138,13 @@ pub fn finish(items: Vec<Item>, query: &str) -> Vec<Item> {
 mod tests {
     use super::*;
 
-    fn item(path: &str, runs: u32) -> Item {
+    fn item(path: &str) -> Item {
         let (dir, name) = path.rsplit_once('\\').unwrap();
-        Item { name: name.into(), dir: dir.into(), is_dir: !name.contains('.'), runs }
+        Item { name: name.into(), dir: dir.into(), is_dir: !name.contains('.') }
     }
 
     fn order(q: &str, paths: &[&str]) -> Vec<String> {
-        finish(paths.iter().map(|p| item(p, 0)).collect(), q).iter().map(Item::path).collect()
+        finish(paths.iter().map(|p| item(p)).collect(), q, &[]).iter().map(Item::path).collect()
     }
 
     #[test]
@@ -143,13 +155,21 @@ mod tests {
     }
 
     #[test]
-    fn usage_promotes_and_paths_dedupe() {
+    fn recently_used_first_and_paths_dedupe() {
         let r = finish(
-            vec![item(r"D:\a\notes.exe", 0), item(r"D:\b\notes2.exe", 20), item(r"D:\A\Notes.exe", 0)],
+            [r"D:\a\note.exe", r"D:\b\old note.txt", r"D:\A\Note.exe", r"D:\c\my note.txt"].map(item).into(),
             "note",
+            &[r"D:\C\my note.txt", r"D:\x\unrelated.exe", r"D:\b\old note.txt"].map(item),
         );
-        assert_eq!(r.len(), 2);
-        assert_eq!(r[0].name, "notes2.exe");
+        let names: Vec<_> = r.iter().map(|i| &i.name[..]).collect();
+        assert_eq!(names, ["my note.txt", "old note.txt", "note.exe"]);
+    }
+
+    #[test]
+    fn history_matching() {
+        let i = item(r"D:\x\My Notes.txt");
+        assert!(matches(&i, "NOTE my") && matches(&i, "m"));
+        assert!(!matches(&i, "n") && !matches(&i, "note z") && !matches(&i, "*.txt"));
     }
 
     #[test]

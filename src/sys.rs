@@ -1,6 +1,6 @@
 //! 注册表、启动、图标、剪贴板等系统杂项。
 
-use crate::everything::{self, Item};
+use crate::{everything::Item, history};
 use std::{
     mem::{size_of, zeroed},
     os::windows::process::CommandExt,
@@ -150,6 +150,7 @@ fn refresh_environment() {
 pub fn helper_main(mode: &str, path: &str) {
     refresh_environment();
     if mode == "--reveal" {
+        history::add(path);
         let _ = Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn();
         return;
     }
@@ -165,7 +166,7 @@ pub fn helper_main(mode: &str, path: &str) {
         info.lpDirectory = dir.as_ref().map_or(null(), |d| d.as_ptr());
         info.nShow = SW_SHOWNORMAL;
         if ShellExecuteExW(&mut info) != 0 {
-            everything::inc_run_count(path);
+            history::add(path);
         }
     }
 }

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod everything;
+mod history;
 mod host;
 mod rank;
 mod shadow;
