@@ -62,6 +62,11 @@ struct App {
     /// 每次输入变化加一；回复里的旧序号直接丢弃。
     generation: Cell<u32>,
     stage: Cell<usize>,
+    /// 输入已变但还没开始查询 / 查询已发出但结果未到。
+    dirty: Cell<bool>,
+    in_flight: Cell<bool>,
+    /// 结果到达前按下的回车，等新结果出来再执行，避免打开旧的选中项。
+    deferred: Cell<Option<&'static str>>,
     query: RefCell<String>,
     /// 当前显示的是“最近使用”而不是搜索结果。
     recent: Cell<bool>,
@@ -95,6 +100,9 @@ static APP: App = App {
     brush_bg: Cell::new(null_mut()),
     generation: Cell::new(0),
     stage: Cell::new(0),
+    dirty: Cell::new(false),
+    in_flight: Cell::new(false),
+    deferred: Cell::new(None),
     query: RefCell::new(String::new()),
     recent: Cell::new(false),
     pending: RefCell::new(Vec::new()),
@@ -195,6 +203,9 @@ impl App {
         self.generation.set(self.generation.get().wrapping_add(1));
         self.query.borrow_mut().clear();
         self.recent.set(false);
+        self.dirty.set(false);
+        self.in_flight.set(false);
+        self.deferred.set(None);
         self.wheel.set(0);
         self.items.borrow_mut().clear();
         self.status.set("");
@@ -300,9 +311,11 @@ impl App {
 
     unsafe fn start_query(&self) {
         unsafe {
+            self.dirty.set(false);
             let text = window_text(self.edit.get()).trim().to_string();
             // 只多了空格之类的改动，结果不会变，不必再查
             if !text.is_empty() && text == *self.query.borrow() && self.status.get().is_empty() {
+                self.run_deferred();
                 return;
             }
             let empty = text.is_empty();
@@ -324,6 +337,7 @@ impl App {
     fn begin(&self, recent: bool) {
         self.generation.set(self.generation.get().wrapping_add(1));
         self.stage.set(0);
+        self.in_flight.set(true);
         self.recent.set(recent);
         self.pending.borrow_mut().clear();
     }
@@ -346,6 +360,9 @@ impl App {
                 }
                 return;
             };
+            if cfg!(feature = "trace") {
+                eprintln!("query[{}]: {}", self.stage.get(), q.text);
+            }
             if !everything::query(self.hwnd.get(), self.query_id(), &q.text, q.sort, q.max) {
                 self.show_results(Vec::new(), NO_EVERYTHING);
             }
@@ -360,7 +377,23 @@ impl App {
         unsafe {
             self.cursor_probe();
             self.refresh();
+            self.in_flight.set(false);
+            self.run_deferred();
         }
+    }
+
+    unsafe fn run_deferred(&self) {
+        if !self.dirty.get() && !self.in_flight.get() {
+            if let Some(mode) = self.deferred.take() {
+                unsafe { self.execute(mode) };
+            }
+        }
+    }
+
+    /// 键盘触发的执行：以当前输入对应的结果为准。
+    unsafe fn submit(&self, mode: &'static str) {
+        self.deferred.set(Some(mode));
+        unsafe { self.run_deferred() };
     }
 
     /// 记录当前鼠标位置：结果刷新时鼠标没动就不应抢走选中项。
@@ -375,10 +408,18 @@ impl App {
             return;
         }
         let data = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) };
-        self.pending.borrow_mut().extend(everything::parse(data));
-        self.stage.set(self.stage.get() + 1);
+        let found = everything::parse(data);
+        let next = self.stage.get() + 1;
+        // 第一条查询没到上限，说明已包含全部匹配，后面的不必再查
+        let done = next == 1 && found.len() < rank::ALL_CAP as usize;
+        self.stage.set(if done && self.covers_all() { rank::LAST_STAGE } else { next });
+        self.pending.borrow_mut().extend(found);
         // 先让 Everything 的 SendMessage 返回，再发下一条
         unsafe { PostMessageW(self.hwnd.get(), WM_NEXT_QUERY, self.query_id() as usize, 0) };
+    }
+
+    fn covers_all(&self) -> bool {
+        !self.recent.get() && rank::plan(&self.query.borrow()).first().is_some_and(|q| q.max == rank::ALL_CAP)
     }
 
     // ---------- 选择与执行 ----------
@@ -481,9 +522,9 @@ impl App {
                 VK_PRIOR => self.select(sel - self.fit.get() as isize),
                 VK_HOME if ctrl => self.select(0),
                 VK_END if ctrl => self.select(isize::MAX),
-                VK_RETURN if ctrl && shift => self.execute("--runas"),
-                VK_RETURN if ctrl => self.execute("--reveal"),
-                VK_RETURN => self.execute("--open"),
+                VK_RETURN if ctrl && shift => self.submit("--runas"),
+                VK_RETURN if ctrl => self.submit("--reveal"),
+                VK_RETURN => self.submit("--open"),
                 VK_TAB => {}
                 VK_A if ctrl => {
                     SendMessageW(edit, EM_SETSEL, 0, -1);
@@ -651,7 +692,11 @@ impl App {
                     break;
                 };
                 if self.icons.borrow().len() >= 64 {
-                    self.clear_icons();
+                    // 只淘汰较旧的一半，避免滚动长列表时整屏图标闪烁
+                    let old: Vec<_> = self.icons.borrow_mut().drain(..32).collect();
+                    for (_, icon) in old {
+                        DestroyIcon(icon);
+                    }
                 }
                 // 失败也缓存空句柄，避免反复重试
                 let icon = sys::load_icon(&item, self.px(ICON));
@@ -733,6 +778,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             }
             WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
                 if IsWindowVisible(hwnd) != 0 {
+                    app.dirty.set(true);
+                    app.deferred.set(None);
                     SetTimer(hwnd, TIMER_QUERY, 30, None);
                 }
             }
@@ -770,10 +817,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                     }
                 }
             }
-            WM_LBUTTONUP => {
+            // 左键打开，右键打开所在目录并选中该项
+            WM_LBUTTONUP | WM_RBUTTONUP => {
                 if let Some(i) = app.row_at((l >> 16) as i16 as i32) {
                     app.selected.set(i);
-                    app.execute("--open");
+                    app.execute(if msg == WM_LBUTTONUP { "--open" } else { "--reveal" });
                 }
             }
             WM_MOUSEWHEEL => {

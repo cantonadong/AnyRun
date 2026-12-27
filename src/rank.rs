@@ -4,6 +4,10 @@ use crate::everything::{Item, SORT_DATE_MODIFIED_DESC, SORT_DATE_RUN_DESC, SORT_
 use std::collections::HashSet;
 
 pub const MAX_RESULTS: usize = 50;
+/// “包含”查询的上限；返回条数少于它时，结果就是全部匹配。
+pub const ALL_CAP: u32 = 200;
+/// 查询最多 3 条，编号到此即结束。
+pub const LAST_STAGE: usize = 3;
 
 pub struct Query {
     pub text: String,
@@ -21,8 +25,9 @@ fn is_raw(q: &str) -> bool {
     q.contains(['*', '?', '|', '<', '>', '"', '!', ':', '\\', '/'])
 }
 
-/// 把输入变成依次执行的几条查询：软件、文件名前缀、文件名包含。
-/// 前缀单独查一次，避免高频词的精确结果被最近修改的文件挤出上限。
+/// 把输入变成依次执行的几条查询：包含、软件、前缀。
+/// 多数情况下第一条就覆盖了全部匹配；只有匹配太多时才需要后两条，
+/// 避免软件和精确结果被最近修改的文件挤出上限。
 pub fn plan(q: &str) -> Vec<Query> {
     const NOISE: &str = r#" !"\Windows\WinSxS\" !"\$Recycle.Bin\""#;
     let files = |text: String, max| Query { text, sort: SORT_DATE_MODIFIED_DESC, max };
@@ -31,18 +36,19 @@ pub fn plan(q: &str) -> Vec<Query> {
     }
     let single = q.chars().count() == 1;
     let app_term = if single { format!("startwith:{q}") } else { q.to_string() };
-    let mut plan = vec![
+    let mut plan = Vec::with_capacity(3);
+    // 单个 ASCII 字符的“包含”几乎命中全盘，没有意义。
+    if !(single && q.is_ascii()) {
+        plan.push(files(format!("{q}{NOISE}"), ALL_CAP));
+    }
+    plan.extend([
         Query {
             text: format!(r#"<ext:exe|<ext:lnk "\Start Menu\">> {app_term}{NOISE}"#),
             sort: SORT_RUN_COUNT_DESC,
             max: 300,
         },
         files(format!(r#"startwith:"{q}"{NOISE}"#), 80),
-    ];
-    // 单个 ASCII 字符的“包含”几乎命中全盘，没有意义。
-    if !(single && q.is_ascii()) {
-        plan.push(files(format!("{q}{NOISE}"), 120));
-    }
+    ]);
     plan
 }
 
@@ -94,6 +100,8 @@ fn score(item: &Item, q: &str, terms: &[&str]) -> i32 {
         s -= 450;
     } else if dir.contains("\\appdata\\") && !matches!(ext.as_str(), "exe" | "lnk") {
         s -= 150;
+    } else if dir.contains("\\windowsapps\\") {
+        s -= 300; // 商店应用的 exe 往往不能直接启动
     } else if dir.contains("\\syswow64\\") {
         s -= 60;
     }
@@ -150,5 +158,11 @@ mod tests {
         assert_eq!(plan("微").len(), 3);
         assert_eq!(plan("*.rs").len(), 1);
         assert_eq!(plan("*.rs")[0].text, "*.rs");
+        // 只有“包含”查询能提前结束，其他查询的上限不得与它相同
+        assert_eq!(plan("note")[0].max, ALL_CAP);
+        for q in [&plan("a")[0], &plan("*.rs")[0], &plan("note")[1], &plan("note")[2]] {
+            assert_ne!(q.max, ALL_CAP);
+        }
+        assert!(["a", "微", "note", "*.rs"].iter().all(|q| plan(q).len() <= LAST_STAGE));
     }
 }

@@ -32,7 +32,8 @@ pub struct Item {
 impl Item {
     pub fn path(&self) -> String {
         if self.dir.is_empty() {
-            self.name.clone()
+            // “C:” 指该盘的当前目录，根目录必须带反斜杠
+            if self.name.ends_with(':') { format!("{}\\", self.name) } else { self.name.clone() }
         } else if self.dir.ends_with('\\') {
             format!("{}{}", self.dir, self.name)
         } else {
@@ -157,6 +158,12 @@ mod tests {
         assert_eq!(items[0].path(), "D:\\Apps\\微信.exe");
         assert_eq!((items[0].runs, items[0].is_dir), (7, false));
         assert_eq!(items[0].ext(), "exe");
+    }
+
+    #[test]
+    fn drive_root_path() {
+        let c = Item { name: "C:".into(), dir: String::new(), is_dir: true, runs: 0 };
+        assert_eq!(c.path(), "C:\\");
     }
 
     #[test]

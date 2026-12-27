@@ -17,7 +17,7 @@ Windows 上的 Spotlight：`Alt+Space` 唤起，搜索软件（exe / 开始菜�
 | ↑ ↓ PgUp PgDn，Ctrl+Home / End | 选择 |
 | 滚轮 | 滚动列表 |
 | Enter / 单击 | 打开 |
-| Ctrl+Enter | 在资源管理器中定位 |
+| Ctrl+Enter / 右键单击 | 打开所在目录并选中该项 |
 | Ctrl+Shift+Enter | 以管理员身份运行 |
 | Ctrl+C（未选中文字时） | 复制完整路径 |
 | Esc / 点击别处 | 关闭 |
