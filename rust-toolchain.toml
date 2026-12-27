@@ -1,0 +1,3 @@
+# 本机没有 MSVC / Windows SDK，使用 llvm-mingw 作为链接器
+[toolchain]
+channel = "stable-x86_64-pc-windows-gnullvm"
